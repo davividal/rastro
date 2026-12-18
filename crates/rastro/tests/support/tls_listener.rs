@@ -23,6 +23,13 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
+/// The provider the collector uses, so the handshake under test is the one it speaks.
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    // Deprecated for lacking post-quantum key exchange, which `docs/decisions.md` accepts with ring.
+    #[allow(deprecated)]
+    rustls::crypto::ring::default_provider()
+}
+
 fn certificates() -> Vec<CertificateDer<'static>> {
     CertificateDer::pem_file_iter(fixture("node.crt"))
         .expect("the fixture certificate")
@@ -33,7 +40,7 @@ fn certificates() -> Vec<CertificateDer<'static>> {
 /// A listener that demands a client certificate signed by the fixture's own, as a node with
 /// `xpack.security.http.ssl.client_authentication: required` does.
 pub fn server_config_requiring_a_client_certificate() -> Arc<ServerConfig> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(ring_provider());
     let mut roots = rustls::RootCertStore::empty();
     for certificate in certificates() {
         roots.add(certificate).expect("a usable root");
@@ -61,13 +68,12 @@ pub fn server_config() -> Arc<ServerConfig> {
             .collect::<Result<_, _>>()
             .expect("a certificate");
     let key = PrivateKeyDer::from_pem_file(fixture("node.key")).expect("the fixture key");
-    let config =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .expect("TLS versions ring supports")
-            .with_no_client_auth()
-            .with_single_cert(certificates, key)
-            .expect("a usable certificate");
+    let config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions ring supports")
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)
+        .expect("a usable certificate");
     Arc::new(config)
 }
 
@@ -141,7 +147,7 @@ impl rustls::server::ResolvesServerCert for NotTheCertificatesKey {
 
 /// A listener presenting the node's certificate without holding its key.
 pub fn presenting_a_certificate_it_holds_no_key_for() -> u16 {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(ring_provider());
     let other = PrivateKeyDer::from_pem_file(fixture("other.key")).expect("the other key");
     let signing = provider
         .key_provider

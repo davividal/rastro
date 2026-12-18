@@ -515,6 +515,8 @@ fn tls_configuration() -> Arc<ClientConfig> {
     static CONFIGURATION: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 
     Arc::clone(CONFIGURATION.get_or_init(|| {
+        // Deprecated for lacking post-quantum key exchange: ring is kept, see `docs/decisions.md`.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let configuration = ClientConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()
