@@ -33,6 +33,7 @@ pub struct Deployment {
     pub endpoint: Option<Endpoint>,
     pub settings: BTreeMap<SettingName, Option<SettingValue>>,
     known: &'static KnownAgent,
+    program: &'static str,
 }
 
 /// systemd's view of the box, narrowed to the agents rastro can read.
@@ -105,18 +106,19 @@ impl TelemetryFleet {
             let Some(start) = shown_unit.exec_start.first() else {
                 continue;
             };
-            let Some(known) = known_agent::agent_of(start.executable.as_str()) else {
+            let Some(installed) = known_agent::agent_of(start.executable.as_str()) else {
                 continue;
             };
 
             let settings = flags::parse(start.argv.as_str())?;
             found.push(Deployment {
                 unit,
-                agent: AgentId::new(known.program)?,
+                agent: AgentId::new(installed.known.agent)?,
                 executable: start.executable.clone(),
-                endpoint: known.endpoint.read(&settings)?,
+                endpoint: installed.known.endpoint.read(&settings)?,
                 settings,
-                known,
+                known: installed.known,
+                program: installed.program,
             });
         }
 
@@ -164,10 +166,10 @@ impl TelemetryFleet {
             return Ok(exporter_of(deployment.clone(), None));
         };
         let located = match &self.agent_directories {
-            None => CanonicalTool::located(deployment.known.program),
+            None => CanonicalTool::located(deployment.program),
             Some(directories) => {
                 let directories: Vec<&str> = directories.iter().map(String::as_str).collect();
-                CanonicalTool::located_in(deployment.known.program, &directories)
+                CanonicalTool::located_in(deployment.program, &directories)
             }
         };
         let Some(binary) = located else {
