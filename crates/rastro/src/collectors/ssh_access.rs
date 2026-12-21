@@ -30,7 +30,7 @@ pub mod model;
 pub mod source;
 pub mod value_objects;
 
-pub use model::{AuthorizedKey, SshAccess, SshServer};
+pub use model::{AccessSettings, AccountAccess, AuthorizedKey, SshAccess, SshServer};
 pub use source::{SshFiles, Sshd, authorized_keys, resolve};
 pub use value_objects::{KeyComment, KeyOption, KeyType, PublicKey, SettingValue};
 

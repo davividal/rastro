@@ -2,6 +2,7 @@
 
 use rastro_collector::Observation;
 
+use super::access_settings::AccessSettings;
 use crate::collectors::ssh_access::value_objects::SettingValue;
 
 /// The sshd settings that decide whether a key matters at all.
@@ -22,6 +23,10 @@ pub struct SshServer {
     /// rastro to read. Recording the setting is how the facet says so rather than quietly
     /// under-reporting who can log in.
     pub authorized_keys_command: SettingValue,
+    /// What every account gets unless a `Match` block says otherwise: the baseline an
+    /// account's overrides are found against, and not itself in the document, where the fields
+    /// above already say it.
+    pub access: AccessSettings,
 }
 
 impl From<&SshServer> for Observation {

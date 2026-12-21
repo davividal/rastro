@@ -3,13 +3,15 @@
 //! Every account and every key below is invented. The box this was developed against carries
 //! fifty-odd real people's authorized keys, and a fixture is a file in a public repository.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 mod support;
 
 use rastro::collectors::ssh_access::{
-    SshAccessCollector, SshFiles, SshServer, Sshd, authorized_keys, resolve,
+    AccountAccess, SshAccess, SshAccessCollector, SshFiles, SshServer, Sshd, authorized_keys,
+    resolve,
 };
 use rastro_collector::{Collector, Presence};
 use rastro_fingerprint::{Content, Observation, Scalar};
@@ -21,10 +23,37 @@ const SSHD_DUMP: &str = "\
 permitrootlogin without-password
 pubkeyauthentication yes
 passwordauthentication no
+kbdinteractiveauthentication no
+authenticationmethods any
 authorizedkeyscommand none
 authorizedkeyscommanduser none
 authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2
+chrootdirectory none
+forcecommand none
+allowtcpforwarding yes
+allowstreamlocalforwarding yes
+allowagentforwarding yes
+x11forwarding yes
+gatewayports no
+permittty yes
+permittunnel no
+permitopen any
+permitlisten any
 ";
+
+/// What OpenSSH 9.2 and 10.0 print for a member of the group in
+/// `Match Group sftp` / `ChrootDirectory %h` / `ForceCommand internal-sftp` /
+/// `AllowTcpForwarding no` / `AuthorizedKeysFile /etc/ssh/keys/%u`, the usual sftp-only setup.
+fn sftp_dump(keys_directory: &Path) -> String {
+    SSHD_DUMP
+        .replace("chrootdirectory none", "chrootdirectory %h")
+        .replace("forcecommand none", "forcecommand internal-sftp")
+        .replace("allowtcpforwarding yes", "allowtcpforwarding no")
+        .replace(
+            "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2",
+            &format!("authorizedkeysfile {}/%u", keys_directory.display()),
+        )
+}
 
 /// A key body that is obviously not a real one, kept short so the fixtures stay readable.
 const ED25519: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyNotReal0000000000000";
@@ -38,10 +67,14 @@ fn tree(name: &str) -> PathBuf {
 }
 
 fn fake_sshd(name: &str) -> Sshd {
+    fake_sshd_answering(name, &format!("printf '%s' '{SSHD_DUMP}'\n"))
+}
+
+/// An sshd whose answer is `body`, a shell script that sees the arguments rastro passed.
+fn fake_sshd_answering(name: &str, body: &str) -> Sshd {
     let root = tree(&format!("fake-sshd-{name}"));
     let script = root.join("sshd");
-    fs::write(&script, format!("#!/bin/sh\nprintf '%s' '{SSHD_DUMP}'\n"))
-        .expect("a writable script");
+    fs::write(&script, format!("#!/bin/sh\n{body}")).expect("a writable script");
     let mut permissions = fs::metadata(&script).expect("metadata").permissions();
     #[cfg(unix)]
     {
@@ -297,13 +330,7 @@ fn read_accounts_finds_keys_across_every_pattern() {
     .expect("a writable passwd");
 
     // Act
-    let files = rastro::collectors::ssh_access::SshFiles::using(
-        Sshd::using(
-            rastro::collectors::canonical_tool::CanonicalTool::located_in("sh", &["/bin"])
-                .expect("every unix has /bin/sh"),
-        ),
-        &passwd,
-    );
+    let files = files("both-patterns", &passwd);
     let accounts = files
         .read_accounts(&server())
         .expect("this tree is well formed");
@@ -314,6 +341,7 @@ fn read_accounts_finds_keys_across_every_pattern() {
     assert_eq!(accounts[0].0, "operator");
     let comments: Vec<&str> = accounts[0]
         .1
+        .keys
         .iter()
         .map(|key| key.comment.as_str())
         .collect();
@@ -343,13 +371,7 @@ fn read_accounts_reports_only_accounts_that_have_a_key_file() {
     .expect("a writable passwd");
 
     // Act
-    let files = rastro::collectors::ssh_access::SshFiles::using(
-        Sshd::using(
-            rastro::collectors::canonical_tool::CanonicalTool::located_in("sh", &["/bin"])
-                .expect("every unix has /bin/sh"),
-        ),
-        &passwd,
-    );
+    let files = files("only-with-keys", &passwd);
     let accounts = files.read_accounts(&server()).expect("well formed");
 
     // Assert
@@ -392,7 +414,7 @@ fn read_translates_the_server_and_account_files_together() {
         "none"
     );
     let operator = field(&field(&observation, "accounts"), "operator");
-    assert_eq!(items_of(&operator).len(), 1);
+    assert_eq!(items_of(&field(&operator, "keys")).len(), 1);
 }
 
 #[test]
@@ -547,11 +569,14 @@ fn read_accounts_fails_when_a_configured_key_path_is_a_directory() {
     let passwd = root.join("passwd");
     fs::write(&passwd, "operator:x:1000:1000::/home/operator:/bin/sh\n")
         .expect("a writable passwd");
-    let mut configured = server();
-    configured.authorized_keys_files = vec![key_directory.display().to_string()];
+    let dump = SSHD_DUMP.replace(
+        "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2",
+        &format!("authorizedkeysfile {}", key_directory.display()),
+    );
+    let sshd = fake_sshd_answering("key-directory", &format!("printf '%s' '{dump}'\n"));
 
-    let failure = files("key-directory", &passwd)
-        .read_accounts(&configured)
+    let failure = SshFiles::using(sshd, &passwd)
+        .read_accounts(&server())
         .expect_err("a directory is not a readable key file");
 
     assert!(
@@ -604,8 +629,7 @@ fn the_key_body_is_recorded_and_is_not_marked_sensitive() {
 #[test]
 fn the_facet_holds_the_server_settings_beside_the_accounts() {
     // Arrange: a hundred keys mean nothing when `PubkeyAuthentication` is `no`.
-    let access = rastro::collectors::ssh_access::SshAccess::new(server(), Vec::new())
-        .expect("a server with no keyed accounts");
+    let access = SshAccess::new(server(), Vec::new()).expect("a server with no keyed accounts");
 
     // Act
     let observation = Observation::from(&access);
@@ -628,28 +652,29 @@ fn the_facet_holds_the_server_settings_beside_the_accounts() {
 }
 
 #[test]
-fn keys_from_two_files_are_gathered_under_one_account_in_the_order_given() {
-    // Arrange: sshd tries the files in `AuthorizedKeysFile` order and the lines in file order,
-    // and the first line that matches a key decides its options, so the order is state.
-    let first = authorized_keys::parse(&format!("ssh-rsa {ED25519} zulu\n")).expect("legal");
-    let second = authorized_keys::parse(&format!("ssh-ed25519 {ED25519} alpha\n")).expect("legal");
-    let access = rastro::collectors::ssh_access::SshAccess::new(
-        server(),
-        vec![
-            ("operator".to_owned(), first),
-            ("operator".to_owned(), second),
-        ],
-    )
-    .expect("one account, two files");
+fn ssh_access_refuses_an_account_given_twice() {
+    // Arrange: one account is one set of overrides, so two entries for it mean the caller
+    // misread something, and keeping either would drop the other's keys.
+    let account = || AccountAccess {
+        keys: Vec::new(),
+        overrides: BTreeMap::new(),
+    };
 
     // Act
-    let observation = Observation::from(&access);
-    let keys = items_of(&field(&field(&observation, "accounts"), "operator"));
+    let result = SshAccess::new(
+        server(),
+        vec![
+            ("operator".to_owned(), account()),
+            ("operator".to_owned(), account()),
+        ],
+    );
 
     // Assert
-    assert_eq!(keys.len(), 2);
-    assert_eq!(text(&field(&keys[0], "key_type")), "ssh-rsa");
-    assert_eq!(text(&field(&keys[1], "key_type")), "ssh-ed25519");
+    let failure = result.expect_err("an account given twice is a misreading");
+    assert!(
+        failure.to_string().contains("operator"),
+        "the message must name the account, got: {failure}"
+    );
 }
 
 #[test]
@@ -666,4 +691,190 @@ fn presence_is_absent_without_an_sshd_rather_than_undetermined() {
 fn collect_fails_rather_than_reporting_no_access_without_an_sshd() {
     // Act & Assert
     assert!(SshAccessCollector::reading(None).collect().is_err());
+}
+
+/// An account with a key file under the server-wide pattern, in `home` under `root`.
+fn keyed_home(root: &Path, account: &str) -> PathBuf {
+    let home = root.join("home").join(account);
+    fs::create_dir_all(home.join(".ssh")).expect("a writable home");
+    fs::write(
+        home.join(".ssh/authorized_keys"),
+        format!("ssh-ed25519 {ED25519} {account}\n"),
+    )
+    .expect("a writable file");
+    home
+}
+
+#[test]
+fn read_records_the_settings_a_match_block_gives_one_account_and_not_another() {
+    // Arrange: sshd answers for `sftpuser` with the sftp-only block applied, and for anyone
+    // else with the server-wide settings, as `sshd -T -C user=` does.
+    let root = tree("match-overrides");
+    let keys = root.join("keys");
+    fs::create_dir_all(&keys).expect("a writable keys directory");
+    fs::write(
+        keys.join("sftpuser"),
+        format!("ssh-ed25519 {ED25519} sftp\n"),
+    )
+    .expect("a writable file");
+    let operator = keyed_home(&root, "operator");
+    let passwd = root.join("passwd");
+    fs::write(
+        &passwd,
+        format!(
+            "operator:x:1000:1000::{}:/bin/sh\nsftpuser:x:1001:1001::{}:/bin/false\n",
+            operator.display(),
+            root.join("chroot/sftpuser").display()
+        ),
+    )
+    .expect("a writable passwd");
+    let sftp = sftp_dump(&keys);
+    let sshd = fake_sshd_answering(
+        "match-overrides",
+        &format!(
+            "case \"$*\" in\n*user=sftpuser*) printf '%s' '{sftp}' ;;\n*) printf '%s' '{SSHD_DUMP}' ;;\nesac\n"
+        ),
+    );
+
+    // Act
+    let access = SshFiles::using(sshd, &passwd)
+        .read()
+        .expect("this tree is well formed");
+    let accounts = field(&Observation::from(&access), "accounts");
+
+    // Assert: what the block changes, and nothing the account shares with everyone.
+    let overrides = object_of(&field(&field(&accounts, "sftpuser"), "overrides"));
+    let named: Vec<(String, String)> = overrides
+        .iter()
+        .map(|(name, value)| (name.clone(), text(value)))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("allow_tcp_forwarding".to_owned(), "no".to_owned()),
+            (
+                "authorized_keys_file".to_owned(),
+                format!("{}/%u", keys.display())
+            ),
+            ("chroot_directory".to_owned(), "%h".to_owned()),
+            ("force_command".to_owned(), "internal-sftp".to_owned()),
+        ]
+    );
+    assert!(object_of(&field(&field(&accounts, "operator"), "overrides")).is_empty());
+}
+
+#[test]
+fn read_finds_keys_where_a_match_block_moved_the_accounts_key_file() {
+    // Arrange: the key is only under the block's `AuthorizedKeysFile`, and the account's home
+    // has no `.ssh` at all, so the server-wide pattern finds nothing.
+    let root = tree("match-key-file");
+    let keys = root.join("keys");
+    fs::create_dir_all(&keys).expect("a writable keys directory");
+    fs::write(
+        keys.join("sftpuser"),
+        format!("ssh-ed25519 {ED25519} sftp\n"),
+    )
+    .expect("a writable file");
+    let passwd = root.join("passwd");
+    fs::write(
+        &passwd,
+        format!(
+            "sftpuser:x:1001:1001::{}:/bin/false\n",
+            root.join("chroot/sftpuser").display()
+        ),
+    )
+    .expect("a writable passwd");
+    let sftp = sftp_dump(&keys);
+    let sshd = fake_sshd_answering(
+        "match-key-file",
+        &format!(
+            "case \"$*\" in\n*user=sftpuser*) printf '%s' '{sftp}' ;;\n*) printf '%s' '{SSHD_DUMP}' ;;\nesac\n"
+        ),
+    );
+
+    // Act
+    let access = SshFiles::using(sshd, &passwd)
+        .read()
+        .expect("this tree is well formed");
+
+    // Assert
+    let accounts = field(&Observation::from(&access), "accounts");
+    let found = items_of(&field(&field(&accounts, "sftpuser"), "keys"));
+    assert_eq!(found.len(), 1);
+    assert_eq!(text(&field(&found[0], "comment")), "sftp");
+}
+
+#[test]
+fn read_asks_sshd_about_each_account_by_name() {
+    // Arrange: an sshd that refuses any invocation but the server-wide one and one for
+    // `operator`, so a read that skipped the per-account question would still pass.
+    let root = tree("asks-per-account");
+    let operator = keyed_home(&root, "operator");
+    let passwd = root.join("passwd");
+    fs::write(
+        &passwd,
+        format!("operator:x:1000:1000::{}:/bin/sh\n", operator.display()),
+    )
+    .expect("a writable passwd");
+    let asked = root.join("asked");
+    let sshd = fake_sshd_answering(
+        "asks-per-account",
+        &format!(
+            "printf '%s\\n' \"$*\" >> '{}'\nprintf '%s' '{SSHD_DUMP}'\n",
+            asked.display()
+        ),
+    );
+
+    // Act
+    SshFiles::using(sshd, &passwd)
+        .read()
+        .expect("this tree is well formed");
+
+    // Assert
+    let invocations = fs::read_to_string(&asked).expect("the fake sshd recorded its calls");
+    assert_eq!(
+        invocations.lines().collect::<Vec<&str>>(),
+        ["-T", "-T -C user=operator"]
+    );
+}
+
+#[test]
+fn sshd_refuses_a_dump_missing_an_access_setting() {
+    // Arrange: every setting the per-account comparison reads is one sshd prints
+    // unconditionally, on 7.9, 9.2 and 10.0 alike.
+    let dump = SSHD_DUMP.replace("chrootdirectory none\n", "");
+
+    // Act
+    let result = Sshd::parse_access_settings(&dump);
+
+    // Assert
+    let failure = result.expect_err("a dump without chrootdirectory is not one rastro knows");
+    assert!(
+        failure.to_string().contains("chrootdirectory"),
+        "the message must name the missing setting, got: {failure}"
+    );
+}
+
+#[test]
+fn read_refuses_an_account_sshd_would_read_as_two_fields() {
+    // Arrange: `-C` splits its specification on commas, so `user=a,b` names a user `a` and a
+    // field `b`, and the answer would be about a different account.
+    let root = tree("comma-account");
+    let home = keyed_home(&root, "odd");
+    let passwd = root.join("passwd");
+    fs::write(
+        &passwd,
+        format!("odd,name:x:1000:1000::{}:/bin/sh\n", home.display()),
+    )
+    .expect("a writable passwd");
+
+    // Act
+    let result = files("comma-account", &passwd).read();
+
+    // Assert
+    let failure = result.expect_err("rastro cannot ask sshd about this account");
+    assert!(
+        failure.to_string().contains("odd,name"),
+        "the message must name the account, got: {failure}"
+    );
 }
