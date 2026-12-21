@@ -4,6 +4,7 @@ use rastro_collector::CollectionError;
 
 use super::systemctl_timers::TimerRow;
 use crate::collectors::canonical_tool::CanonicalTool;
+use crate::collectors::systemd::json_rows;
 use crate::collectors::timers::model::TimerTable;
 
 const PROGRAM: &str = "systemctl";
@@ -50,11 +51,7 @@ impl SystemctlTimers {
     /// Separate from [`Self::read`] so the whole translation is exercised from a fixture,
     /// with no systemd to run.
     pub fn parse(output: &str) -> Result<TimerTable, CollectionError> {
-        let rows: Vec<TimerRow> = serde_json::from_str(output).map_err(|error| {
-            CollectionError::new(format!(
-                "could not read what `{PROGRAM} list-timers` reported as JSON: {error}"
-            ))
-        })?;
+        let rows: Vec<TimerRow> = json_rows(output, "list-timers")?;
 
         TimerTable::new(
             rows.iter()

@@ -202,6 +202,30 @@ fn read_records_the_build_of_an_agent_installed_under_another_spelling() {
 }
 
 #[test]
+fn read_refuses_a_systemd_that_answers_with_a_table() {
+    // Arrange: systemd 241, Debian 10's, accepts `--output=json` on `list-units`, prints its
+    // table anyway and exits zero.
+    let listed = "UNIT                LOAD   ACTIVE SUB       DESCRIPTION\n\
+                  cron.service        loaded active running Regular background program \
+                  processing daemon\n";
+    let fleet = TelemetryFleet::using(fake_systemctl("table", listed, ""));
+
+    // Act
+    let result = fleet.read();
+
+    // Assert
+    let failure = result.expect_err("a table is not JSON");
+    assert!(
+        failure.to_string().contains("list-units"),
+        "the message must name the subcommand, got: {failure}"
+    );
+    assert!(
+        failure.to_string().contains("ignores `--output=json`"),
+        "the message must say why there is no JSON, got: {failure}"
+    );
+}
+
+#[test]
 fn identify_reads_the_endpoint_from_a_prometheus_listen_address() {
     // Act
     let endpoint = deployment("node_exporter.service")

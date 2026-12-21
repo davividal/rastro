@@ -21,6 +21,7 @@
 mod environment_file;
 mod exec_start;
 mod executable_path;
+mod json_rows;
 mod shown_unit;
 pub mod systemctl_show;
 mod unit_name;
@@ -28,5 +29,6 @@ mod unit_name;
 pub use environment_file::EnvironmentFile;
 pub use exec_start::ExecStart;
 pub use executable_path::ExecutablePath;
+pub use json_rows::json_rows;
 pub use shown_unit::ShownUnit;
 pub use unit_name::UnitName;

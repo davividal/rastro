@@ -8,7 +8,7 @@ use super::environment_file_contents;
 use super::systemctl_unit_files::UnitFileRow;
 use super::systemctl_units::UnitRow;
 use crate::collectors::canonical_tool::CanonicalTool;
-use crate::collectors::systemd::{ShownUnit, UnitName, systemctl_show};
+use crate::collectors::systemd::{ShownUnit, UnitName, json_rows, systemctl_show};
 use crate::collectors::units::model::{Unit, UnitFile, UnitRegistry, UnitRuntime};
 
 const PROGRAM: &str = "systemctl";
@@ -183,13 +183,13 @@ impl Systemctl {
     }
 
     fn parse_unit_files(output: &str) -> Result<BTreeMap<UnitName, UnitFile>, CollectionError> {
-        let rows: Vec<UnitFileRow> = Self::decode(output, "list-unit-files")?;
+        let rows: Vec<UnitFileRow> = json_rows(output, "list-unit-files")?;
 
         Self::keyed(rows.iter().map(UnitFileRow::to_unit_file), "unit file")
     }
 
     fn parse_units(output: &str) -> Result<BTreeMap<UnitName, UnitRuntime>, CollectionError> {
-        let rows: Vec<UnitRow> = Self::decode(output, "list-units")?;
+        let rows: Vec<UnitRow> = json_rows(output, "list-units")?;
 
         Self::keyed(rows.iter().map(UnitRow::to_runtime), "loaded unit")
     }
@@ -216,20 +216,5 @@ impl Systemctl {
         }
 
         Ok(keyed)
-    }
-
-    /// Reads one of systemd's JSON arrays, naming the subcommand if it will not parse.
-    ///
-    /// The message names the subcommand rather than quoting the output, which for
-    /// `list-units` is thirty kilobytes and would bury the reason it failed.
-    fn decode<T: serde::de::DeserializeOwned>(
-        output: &str,
-        subcommand: &str,
-    ) -> Result<Vec<T>, CollectionError> {
-        serde_json::from_str(output).map_err(|error| {
-            CollectionError::new(format!(
-                "could not read what `{PROGRAM} {subcommand}` reported as JSON: {error}"
-            ))
-        })
     }
 }

@@ -108,6 +108,10 @@ fn parse_refuses_output_that_is_not_json() {
         failure.to_string().contains("list-timers"),
         "the message must name the subcommand, got: {failure}"
     );
+    assert!(
+        failure.to_string().contains("ignores `--output=json`"),
+        "the message must say why there is no JSON, got: {failure}"
+    );
 }
 
 #[test]

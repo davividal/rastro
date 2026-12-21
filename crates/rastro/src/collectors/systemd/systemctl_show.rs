@@ -341,11 +341,7 @@ struct UnitRow {
 /// answers for a subset with no error and no warning, which on the development box is 47
 /// of 109 service units.
 pub fn unit_names(loaded: &str) -> Result<Vec<String>, CollectionError> {
-    let rows: Vec<UnitRow> = serde_json::from_str(loaded).map_err(|error| {
-        CollectionError::new(format!(
-            "could not read what `systemctl list-units` reported as JSON: {error}"
-        ))
-    })?;
+    let rows: Vec<UnitRow> = super::json_rows(loaded, "list-units")?;
 
     Ok(rows.into_iter().map(|row| row.unit).collect())
 }
