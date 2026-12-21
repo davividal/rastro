@@ -98,6 +98,35 @@ fn parse_refuses_a_timer_reported_twice() {
 }
 
 #[test]
+fn parse_reports_an_empty_answer_as_one_that_printed_nothing() {
+    // Act
+    let result = SystemctlTimers::parse("");
+
+    // Assert: nothing at all is not a table, and saying it was would send the reader to
+    // the wrong systemd.
+    let failure = result.expect_err("nothing is not JSON");
+    assert!(
+        failure.to_string().contains("printed nothing"),
+        "the message must say the answer was empty, got: {failure}"
+    );
+}
+
+#[test]
+fn parse_reports_broken_json_as_json_it_could_not_read() {
+    // Act: an array cut off part-way, as a bounded read would leave it.
+    let result = SystemctlTimers::parse("[{\"unit\":\"apt-daily.timer\"");
+
+    // Assert
+    let failure = result.expect_err("a truncated array is not readable");
+    assert!(
+        failure
+            .to_string()
+            .contains("printed JSON that could not be read"),
+        "the message must keep JSON apart from a table, got: {failure}"
+    );
+}
+
+#[test]
 fn parse_refuses_output_that_is_not_json() {
     // Act
     let result = SystemctlTimers::parse("NEXT LEFT LAST PASSED UNIT ACTIVATES\n");
@@ -107,6 +136,10 @@ fn parse_refuses_output_that_is_not_json() {
     assert!(
         failure.to_string().contains("list-timers"),
         "the message must name the subcommand, got: {failure}"
+    );
+    assert!(
+        failure.to_string().contains("ignores `--output=json`"),
+        "the message must say why there is no JSON, got: {failure}"
     );
 }
 

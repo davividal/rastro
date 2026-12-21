@@ -137,6 +137,94 @@ fn identify_recognises_an_agent_whose_unit_is_not_named_after_it() {
     );
 }
 
+/// process-exporter 0.7.10 as one Debian 10 host runs it: the binary itself installed under
+/// the unit's underscore spelling, which the agent's own version line does not use.
+const PROCESS_EXPORTER_LISTED: &str = "[{\"unit\":\"process_exporter.service\"}]\n";
+const PROCESS_EXPORTER_SHOWN: &str = "\
+ExecStartEx={ path=/usr/local/bin/process_exporter ; argv[]=/usr/local/bin/process_exporter \
+--config.path=/etc/process_exporter/config.yml --web.listen-address=0.0.0.0:9256 ; \
+flags= ; pid=0 }\n\
+Id=process_exporter.service\n";
+
+#[test]
+fn identify_recognises_an_agent_installed_under_another_spelling_of_its_name() {
+    // Act
+    let found = TelemetryFleet::identify(PROCESS_EXPORTER_SHOWN).expect("well formed");
+
+    // Assert: one agent whichever spelling its binary was installed under, and the path
+    // recorded as found.
+    let [deployment] = found.as_slice() else {
+        panic!("expected exactly one exporter, found {found:?}");
+    };
+    assert_eq!(deployment.agent.as_str(), "process-exporter");
+    assert_eq!(
+        deployment.executable.as_str(),
+        "/usr/local/bin/process_exporter"
+    );
+}
+
+#[test]
+fn read_records_the_build_of_an_agent_installed_under_another_spelling() {
+    // Arrange: the binary where rastro looks, under the spelling the unit starts, printing
+    // what process-exporter 0.7.10 prints.
+    let agents = scratch_tree("exporters-agents-other-spelling", &[]);
+    let agent = agents.join("process_exporter");
+    fs::write(
+        &agent,
+        "#!/bin/sh\nprintf 'process-exporter, version 0.7.10 (branch: , revision: 935906b2)\\n'\n",
+    )
+    .expect("a writable script");
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).expect("an executable script");
+    let fleet = TelemetryFleet::using_agents_in(
+        fake_systemctl(
+            "agent-spelling",
+            PROCESS_EXPORTER_LISTED,
+            PROCESS_EXPORTER_SHOWN,
+        ),
+        &[agents.to_str().expect("utf-8 scratch path")],
+    );
+
+    // Act
+    let read = fleet
+        .read()
+        .expect("the fake systemctl output is well formed");
+
+    // Assert
+    let exporter = read
+        .exporters()
+        .get(&UnitName::new("process_exporter.service").expect("legal unit"))
+        .expect("process-exporter should be in the fleet");
+    let build = exporter
+        .build
+        .as_ref()
+        .expect("an agent rastro ran reports its build");
+    assert_eq!(build.version.as_str(), "0.7.10");
+}
+
+#[test]
+fn read_refuses_a_systemd_that_answers_with_a_table() {
+    // Arrange: systemd 241, Debian 10's, accepts `--output=json` on `list-units`, prints its
+    // table anyway and exits zero.
+    let listed = "UNIT                LOAD   ACTIVE SUB       DESCRIPTION\n\
+                  cron.service        loaded active running Regular background program \
+                  processing daemon\n";
+    let fleet = TelemetryFleet::using(fake_systemctl("table", listed, ""));
+
+    // Act
+    let result = fleet.read();
+
+    // Assert
+    let failure = result.expect_err("a table is not JSON");
+    assert!(
+        failure.to_string().contains("list-units"),
+        "the message must name the subcommand, got: {failure}"
+    );
+    assert!(
+        failure.to_string().contains("ignores `--output=json`"),
+        "the message must say why there is no JSON, got: {failure}"
+    );
+}
+
 #[test]
 fn identify_reads_the_endpoint_from_a_prometheus_listen_address() {
     // Act
