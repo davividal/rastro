@@ -9,7 +9,7 @@
 //! `-T -C user=<account>` asks what one account gets, with each `User` and `Group` block
 //! evaluated, which is the only way the settings that confine an sftp-only account are seen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rastro_collector::CollectionError;
 
@@ -186,6 +186,7 @@ impl Sshd {
                 .collect(),
             authorized_keys_command: setting(&settings, AUTHORIZED_KEYS_COMMAND)?,
             access: access_settings(&settings)?,
+            match_criteria_not_evaluated: BTreeSet::new(),
         })
     }
 

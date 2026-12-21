@@ -8,6 +8,7 @@ use rastro_collector::CollectionError;
 
 use super::authorized_keys;
 use super::sshd::Sshd;
+use super::sshd_configuration::SshdConfiguration;
 use crate::collectors::ssh_access::model::{AccountAccess, AuthorizedKey, SshAccess, SshServer};
 
 /// Where the accounts and their home directories are listed.
@@ -35,6 +36,7 @@ const USER_TOKEN: &str = "%u";
 pub struct SshFiles {
     sshd: Sshd,
     passwd: PathBuf,
+    configuration: SshdConfiguration,
 }
 
 impl SshFiles {
@@ -43,20 +45,25 @@ impl SshFiles {
         Sshd::detect().map(|sshd| Self {
             sshd,
             passwd: PathBuf::from(ETC_PASSWD),
+            configuration: SshdConfiguration::system(),
         })
     }
 
-    /// The same over an sshd and a passwd file the caller chose.
-    pub fn using(sshd: Sshd, passwd: impl Into<PathBuf>) -> Self {
+    /// The same over an sshd, a passwd file and a configuration the caller chose.
+    pub fn using(sshd: Sshd, passwd: impl Into<PathBuf>, configuration: SshdConfiguration) -> Self {
         Self {
             sshd,
             passwd: passwd.into(),
+            configuration,
         }
     }
 
     /// Asks sshd for its effective settings, then reads every account's key files.
     pub fn read(&self) -> Result<SshAccess, CollectionError> {
-        let server = self.sshd.read()?;
+        let server = self
+            .sshd
+            .read()?
+            .not_evaluating(self.configuration.unevaluated_match_criteria()?);
         let accounts = self.read_accounts(&server)?;
 
         SshAccess::new(server, accounts)

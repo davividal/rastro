@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 mod support;
 
 use rastro::collectors::ssh_access::{
-    AccountAccess, SshAccess, SshAccessCollector, SshFiles, SshServer, Sshd, authorized_keys,
-    resolve,
+    AccountAccess, SshAccess, SshAccessCollector, SshFiles, SshServer, Sshd, SshdConfiguration,
+    authorized_keys, resolve,
 };
 use rastro_collector::{Collector, Presence};
 use rastro_fingerprint::{Content, Observation, Scalar};
@@ -92,7 +92,20 @@ fn fake_sshd_answering(name: &str, body: &str) -> Sshd {
 }
 
 fn files(sshd_name: &str, passwd: &Path) -> SshFiles {
-    SshFiles::using(fake_sshd(sshd_name), passwd)
+    SshFiles::using(fake_sshd(sshd_name), passwd, configuration(sshd_name, &[]))
+}
+
+/// An ssh directory holding `sshd_config` and whatever else `files` names, relative to it.
+fn configuration(name: &str, files: &[(&str, &str)]) -> SshdConfiguration {
+    let directory = tree(&format!("etc-ssh-{name}"));
+    fs::write(directory.join("sshd_config"), "Port 22\n").expect("a writable config");
+    for (relative, contents) in files {
+        let path = directory.join(relative);
+        fs::create_dir_all(path.parent().expect("inside the directory"))
+            .expect("a writable directory");
+        fs::write(path, contents).expect("a writable file");
+    }
+    SshdConfiguration::in_directory(directory)
 }
 
 fn text(observation: &Observation) -> String {
@@ -575,7 +588,7 @@ fn read_accounts_fails_when_a_configured_key_path_is_a_directory() {
     );
     let sshd = fake_sshd_answering("key-directory", &format!("printf '%s' '{dump}'\n"));
 
-    let failure = SshFiles::using(sshd, &passwd)
+    let failure = SshFiles::using(sshd, &passwd, configuration("key-directory", &[]))
         .read_accounts(&server())
         .expect_err("a directory is not a readable key file");
 
@@ -737,7 +750,7 @@ fn read_records_the_settings_a_match_block_gives_one_account_and_not_another() {
     );
 
     // Act
-    let access = SshFiles::using(sshd, &passwd)
+    let access = SshFiles::using(sshd, &passwd, configuration("match-overrides", &[]))
         .read()
         .expect("this tree is well formed");
     let accounts = field(&Observation::from(&access), "accounts");
@@ -793,7 +806,7 @@ fn read_finds_keys_where_a_match_block_moved_the_accounts_key_file() {
     );
 
     // Act
-    let access = SshFiles::using(sshd, &passwd)
+    let access = SshFiles::using(sshd, &passwd, configuration("match-key-file", &[]))
         .read()
         .expect("this tree is well formed");
 
@@ -826,7 +839,7 @@ fn read_asks_sshd_about_each_account_by_name() {
     );
 
     // Act
-    SshFiles::using(sshd, &passwd)
+    SshFiles::using(sshd, &passwd, configuration("asks-per-account", &[]))
         .read()
         .expect("this tree is well formed");
 
@@ -877,4 +890,185 @@ fn read_refuses_an_account_sshd_would_read_as_two_fields() {
         failure.to_string().contains("odd,name"),
         "the message must name the account, got: {failure}"
     );
+}
+
+/// The criteria the facet reports sshd could not evaluate, for a configuration of `files`.
+fn unevaluated(name: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let root = tree(&format!("criteria-{name}"));
+    let passwd = root.join("passwd");
+    fs::write(&passwd, "").expect("a writable passwd");
+    let access = SshFiles::using(fake_sshd(name), &passwd, configuration(name, files))
+        .read()
+        .expect("this configuration is one rastro reads");
+
+    items_of(&field(
+        &field(&Observation::from(&access), "server"),
+        "match_criteria_not_evaluated",
+    ))
+    .iter()
+    .map(text)
+    .collect()
+}
+
+fn refusal(name: &str, files: &[(&str, &str)]) -> String {
+    let root = tree(&format!("criteria-{name}"));
+    let passwd = root.join("passwd");
+    fs::write(&passwd, "").expect("a writable passwd");
+
+    SshFiles::using(fake_sshd(name), &passwd, configuration(name, files))
+        .read()
+        .expect_err("this configuration is one rastro refuses")
+        .to_string()
+}
+
+#[test]
+fn read_names_an_address_block_an_include_brings_in() {
+    // Act: OpenSSH 9.2 and 10.0 treat `Match Address` as not matching when `-C` names no
+    // address, exit zero and say nothing, so only the configuration can tell.
+    let criteria = unevaluated(
+        "address-in-include",
+        &[
+            ("sshd_config", "Include sshd_config.d/*.conf\n"),
+            (
+                "sshd_config.d/50-office.conf",
+                "Match Address 10.0.0.0/8\n    PasswordAuthentication yes\n",
+            ),
+        ],
+    );
+
+    // Assert
+    assert_eq!(criteria, ["address"]);
+}
+
+#[test]
+fn read_names_nothing_when_every_block_is_one_sshd_evaluated() {
+    // Act
+    let criteria = unevaluated(
+        "user-and-group",
+        &[(
+            "sshd_config",
+            "Match Group sftp\n    ChrootDirectory %h\nMatch User backup\n    ForceCommand rrsync\n\
+             Match All\n    X11Forwarding no\n",
+        )],
+    );
+
+    // Assert
+    assert!(criteria.is_empty(), "got {criteria:?}");
+}
+
+#[test]
+fn read_reads_match_written_with_equals_signs_in_any_case() {
+    // Act: sshd accepts `match=user bob host=x`, measured on 9.2 and 10.0.
+    let criteria = unevaluated(
+        "equals",
+        &[(
+            "sshd_config",
+            "match=user bob HOST=*.example.com\n  Banner none\n",
+        )],
+    );
+
+    // Assert
+    assert_eq!(criteria, ["host"]);
+}
+
+#[test]
+fn read_names_a_criterion_it_does_not_know_rather_than_assuming_sshd_evaluated_it() {
+    // Act
+    let criteria = unevaluated(
+        "unknown",
+        &[("sshd_config", "Match Frobnicate yes\n  Banner none\n")],
+    );
+
+    // Assert
+    assert_eq!(criteria, ["frobnicate"]);
+}
+
+#[test]
+fn read_names_every_criterion_once_in_a_fixed_order() {
+    // Act
+    let criteria = unevaluated(
+        "several",
+        &[(
+            "sshd_config",
+            "Match RDomain blue LocalPort 2222\n  Banner none\nMatch Host a LocalAddress 10.0.0.1 \
+             Address 10.0.0.0/8\n  Banner none\nMatch Address 192.0.2.0/24\n  Banner none\n",
+        )],
+    );
+
+    // Assert
+    assert_eq!(
+        criteria,
+        ["address", "host", "localaddress", "localport", "rdomain"]
+    );
+}
+
+#[test]
+fn read_stops_a_match_line_at_a_comment() {
+    // Act
+    let criteria = unevaluated(
+        "comment",
+        &[(
+            "sshd_config",
+            "Match User bob # Address 10.0.0.0/8\n  Banner none\n",
+        )],
+    );
+
+    // Assert
+    assert!(criteria.is_empty(), "got {criteria:?}");
+}
+
+#[test]
+fn read_passes_over_a_literal_include_that_is_not_there() {
+    // Act: sshd itself ignores it, measured on 9.2 and 10.0.
+    let criteria = unevaluated(
+        "missing-include",
+        &[("sshd_config", "Include /nonexistent/rastro-test.conf\n")],
+    );
+
+    // Assert
+    assert!(criteria.is_empty(), "got {criteria:?}");
+}
+
+#[test]
+fn read_refuses_an_include_that_never_ends() {
+    // Act
+    let failure = refusal("include-cycle", &[("sshd_config", "Include sshd_config\n")]);
+
+    // Assert
+    assert!(failure.contains("deeper"), "got: {failure}");
+}
+
+#[test]
+fn read_refuses_an_include_with_a_bracket_expression() {
+    // Act
+    let failure = refusal(
+        "include-brackets",
+        &[("sshd_config", "Include conf.d/[a-m]*.conf\n")],
+    );
+
+    // Assert
+    assert!(failure.contains("bracket"), "got: {failure}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn read_refuses_an_include_that_is_a_fifo_rather_than_waiting_on_it() {
+    // Arrange: read as root, a FIFO blocks the reader until someone writes to it.
+    let configuration = configuration("include-fifo", &[("sshd_config", "Include fifo.conf\n")]);
+    let fifo = configuration.directory().join("fifo.conf");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+    let root = tree("criteria-include-fifo");
+    let passwd = root.join("passwd");
+    fs::write(&passwd, "").expect("a writable passwd");
+
+    // Act
+    let result = SshFiles::using(fake_sshd("include-fifo"), &passwd, configuration).read();
+
+    // Assert
+    let failure = result.expect_err("a FIFO is not a configuration file");
+    assert!(failure.to_string().contains("fifo.conf"), "got: {failure}");
 }

@@ -31,7 +31,7 @@ pub mod source;
 pub mod value_objects;
 
 pub use model::{AccessSettings, AccountAccess, AuthorizedKey, SshAccess, SshServer};
-pub use source::{SshFiles, Sshd, authorized_keys, resolve};
+pub use source::{SshFiles, Sshd, SshdConfiguration, authorized_keys, resolve};
 pub use value_objects::{KeyComment, KeyOption, KeyType, PublicKey, SettingValue};
 
 // One import, because `rastro-collector` re-exports what an author needs. A

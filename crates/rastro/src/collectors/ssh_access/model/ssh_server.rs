@@ -1,5 +1,7 @@
 //! How the server is configured to let anybody in.
 
+use std::collections::BTreeSet;
+
 use rastro_collector::Observation;
 
 use super::access_settings::AccessSettings;
@@ -27,6 +29,22 @@ pub struct SshServer {
     /// account's overrides are found against, and not itself in the document, where the fields
     /// above already say it.
     pub access: AccessSettings,
+    /// The `Match` criteria in the configuration that sshd could not decide for an account.
+    ///
+    /// **Where this is not empty, an account's overrides hold only for a connection none of
+    /// those blocks covers.** sshd treats a block on an address or a host name as not matching
+    /// when asked about an account alone, and says nothing, so this is how the facet says it.
+    pub match_criteria_not_evaluated: BTreeSet<String>,
+}
+
+impl SshServer {
+    /// The same server, with the criteria its account answers could not take into account.
+    pub fn not_evaluating(self, criteria: BTreeSet<String>) -> Self {
+        Self {
+            match_criteria_not_evaluated: criteria,
+            ..self
+        }
+    }
 }
 
 impl From<&SshServer> for Observation {
@@ -43,6 +61,15 @@ impl From<&SshServer> for Observation {
                         .authorized_keys_files
                         .iter()
                         .map(|pattern| Observation::text(pattern.clone())),
+                ),
+            ),
+            (
+                "match_criteria_not_evaluated",
+                Observation::sequence(
+                    server
+                        .match_criteria_not_evaluated
+                        .iter()
+                        .map(|criterion| Observation::text(criterion.clone())),
                 ),
             ),
             (
