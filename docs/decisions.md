@@ -6900,3 +6900,69 @@ Neither was on the walk's list, so both were walked as storage. Measured: a clie
 `nfsd/clients/<id>/` on the server and `rpc_pipefs/nfs/clntN/` and `nfsd4_cb/clntN/` on both
 sides, and unmounting moved their parent directories' mtimes. On any NFS box, client or
 server, two runs of an unchanged host differed whenever a client came or went.
+
+# ssh_access: what one account gets, with its `Match` blocks applied
+
+Dated 2026-12-21. Found on a Debian 10 host whose sftp accounts had root-owned `/chroot/*`
+homes, an `sftp` group, and no `Match` block left in `sshd_config`: the chroot had been
+removed, and the accounts could reach the whole filesystem and forward ports. The facet could
+not show it. It read `sshd -T` alone, which applies no `Match` block, and its documentation
+said the opposite.
+
+## Each account is asked about by name, and every account is asked
+
+`sshd -T -C user=<account>` evaluates each `User` and `Group` block for that account. Measured
+on OpenSSH 9.2 and 10.0: `-C user=` alone is accepted, a member of `Match Group sftp` gets the
+block's `ChrootDirectory`, `ForceCommand`, `AllowTcpForwarding` and `AuthorizedKeysFile`, and a
+non-member and an unknown name get the server-wide values.
+
+**Every passwd account is asked, not only those with a key under the server's pattern.** A
+`Match` block can move `AuthorizedKeysFile`, and the usual sftp-only setup moves it to
+`/etc/ssh/keys/%u`, where the server-wide pattern never looks. So the population the facet
+lists, accounts with a key file, can only be decided after the per-account answer. The cost is
+one `sshd -T` run per passwd account, each under the tool's usual bounds.
+
+**An account records what differs from the server**, over 19 settings that decide what it may
+do once in: the forwarding settings, `ChrootDirectory`, `ForceCommand`, `PermitTTY`,
+`PermitTunnel`, `PermitOpen`, `PermitListen`, `GatewayPorts`, the authentication methods, and
+the authorized-keys settings. An account no block touches has `overrides: {}`, and a block that
+stops applying shows in a diff as its overrides disappearing. Each of the 19 is printed by
+`sshd -T` on 7.9, 9.2 and 10.0, so all are required. `ChallengeResponseAuthentication` is left
+out because 9.2 stopped printing it.
+
+**An account name with a comma is refused**, because `-C` splits on commas and the answer would
+be about another account.
+
+## Blocks sshd cannot decide for an account are found in the configuration
+
+Measured on 9.2 and 10.0: with no `addr` or `host` given, `Match Address`, `Match Host`,
+`Match LocalAddress` and `Match RDomain` count as not matching. sshd exits 0 and prints nothing
+about it. `Match LocalPort` without `lport` is fatal. So `-C user=` reports an answer that
+depends on the client as if it were settled, which is the one failure this project does not
+accept.
+
+sshd says which blocks it read only at debug level 3, in text whose wording already changed
+between 9.2 and 10.0. That was rejected, because a format change there would fail silently.
+Instead rastro reads `sshd_config` and its `Include` files **for the `Match` criteria only,
+never for a setting**, and the server's `match_criteria_not_evaluated` lists the ones sshd
+could not decide. Where it is not empty, an account's overrides hold only for a connection none
+of those blocks covers. A criterion rastro does not know is listed rather than assumed
+decided. `All`, `User`, `Group`, `Invalid-User` and `Version` are the ones sshd decides for
+itself.
+
+Includes resolve against `/etc/ssh`, as sshd resolves them. A glob matching nothing and a
+literal path that is not there are both passed over, as sshd passes over them (measured). A
+bracket expression is refused, as for nginx. Nesting past sshd's 16 levels is refused. Each
+file is read bounded and only if it is a regular file, so an `Include` naming a FIFO or a
+device cannot block the run.
+
+**Not handled: an sshd started with `-f`.** `sshd -T` and the scan both read the default
+`/etc/ssh/sshd_config`, as the facet always has.
+
+## OpenSSH 7.9 is strict where 9.2 is lenient, and stays best effort
+
+On 7.9 (Debian 10), every `Match` criterion that `-C` does not supply is fatal, including plain
+`sshd -T` on any configuration with a `Match` block (`'Match Group' in configuration but 'user'
+not in connection test specification`). A buster box with any `Match` block therefore reads as
+`error` with sshd's own message, as it already did. Without one, the per-account read works
+there too.

@@ -24,8 +24,17 @@
 //!
 //! A hundred authorized keys mean nothing when `PubkeyAuthentication` is `no`, and an empty
 //! key file means nothing when `PasswordAuthentication` is `yes`. `sshd -T` is asked, which is
-//! OpenSSH resolving its own configuration including every drop-in and `Match` block, so this
-//! is effective state rather than a read of `sshd_config`.
+//! OpenSSH resolving its own configuration including every drop-in, so this is effective state
+//! rather than a read of `sshd_config`.
+//!
+//! # And per account, because a `Match` block is invisible to the server-wide answer
+//!
+//! `sshd -T` alone applies no `Match` block at all, so an sftp-only account's chroot and forced
+//! command, and a block that has silently stopped applying, are seen only by asking about the
+//! account: `sshd -T -C user=`. Each account's entry carries the settings that answer gives it
+//! beyond the server's. The one gap sshd will not report, a block on the client's address or
+//! name, is found in the configuration and named in the server's
+//! `match_criteria_not_evaluated`.
 pub mod model;
 pub mod source;
 pub mod value_objects;
