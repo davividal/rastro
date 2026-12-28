@@ -6954,7 +6954,10 @@ Includes resolve against `/etc/ssh`, as sshd resolves them. A glob matching noth
 literal path that is not there are both passed over, as sshd passes over them (measured). A
 bracket expression is refused, as for nginx. Nesting past sshd's 16 levels is refused. Each
 file is read bounded and only if it is a regular file, so an `Include` naming a FIFO or a
-device cannot block the run.
+device cannot block the run. The files are opened directly rather than through `openat2`:
+they are the host's own, so there is no other root to resolve inside, and on Debian 10 the
+first build refused the whole facet because a 4.19 kernel has no `openat2` (found running on
+a production box).
 
 **Not handled: an sshd started with `-f`.** `sshd -T` and the scan both read the default
 `/etc/ssh/sshd_config`, as the facet always has.

@@ -8,18 +8,23 @@
 //! read here: those come from sshd, which resolved them.
 
 use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use rastro_collector::CollectionError;
 
 use crate::collectors::file_glob;
-use crate::collectors::inside_root::read_inside;
 
 /// Where sshd keeps its configuration, and what a relative `Include` resolves against.
 const SSH_DIRECTORY: &str = "/etc/ssh";
 
 /// The file `sshd -T` reads when not told otherwise.
 const CONFIGURATION_FILE: &str = "sshd_config";
+
+/// The most of one configuration file that is read: Debian's whole `sshd_config` is 3 KiB.
+const MOST_READ: u64 = 1024 * 1024;
 
 /// How deep sshd follows `Include`: `READCONF_MAX_DEPTH`, which a file including itself reaches.
 const MOST_NESTED: usize = 16;
@@ -79,7 +84,7 @@ impl SshdConfiguration {
                 file.display()
             )));
         }
-        let text = read_inside(Path::new("/"), file).map_err(|error| {
+        let text = text_of(file).map_err(|error| {
             CollectionError::new(format!("could not read {}: {error}", file.display()))
         })?;
 
@@ -198,4 +203,32 @@ fn match_criteria(arguments: &[String]) -> Vec<String> {
     }
 
     criteria
+}
+
+/// A configuration file's text, bounded, and only where it is a regular file.
+///
+/// Not [`read_inside`](crate::collectors::inside_root::read_inside), found by running on
+/// OpenSSH 7.9's Debian 10: it needs `openat2`, which a kernel before 5.6 lacks, and the whole
+/// facet failed there over a scan that only qualifies it. Nothing here needs resolving inside
+/// another root, since the files are the host's own. The type is checked on the opened file,
+/// and `O_NONBLOCK` keeps a FIFO from holding the open, so the read is the file that was checked.
+fn text_of(file: &Path) -> std::io::Result<String> {
+    if !fs::metadata(file)?.is_file() {
+        return Err(std::io::Error::other("it is not a regular file"));
+    }
+    let opened = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+        .open(file)?;
+    if !opened.metadata()?.is_file() {
+        return Err(std::io::Error::other("it is not a regular file"));
+    }
+    let mut text = String::new();
+    opened.take(MOST_READ + 1).read_to_string(&mut text)?;
+    match u64::try_from(text.len()).is_ok_and(|length| length <= MOST_READ) {
+        true => Ok(text),
+        false => Err(std::io::Error::other(format!(
+            "it is larger than {MOST_READ} bytes"
+        ))),
+    }
 }

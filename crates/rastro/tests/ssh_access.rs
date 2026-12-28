@@ -1071,4 +1071,32 @@ fn read_refuses_an_include_that_is_a_fifo_rather_than_waiting_on_it() {
     // Assert
     let failure = result.expect_err("a FIFO is not a configuration file");
     assert!(failure.to_string().contains("fifo.conf"), "got: {failure}");
+    assert!(
+        failure.to_string().contains("not a regular file"),
+        "got: {failure}"
+    );
+}
+
+#[test]
+fn read_refuses_an_included_file_past_the_bound_rather_than_reading_it_whole() {
+    // Arrange: an include is a file anyone able to write the directory chooses the size of.
+    let huge = "# padding\n".repeat(110_000);
+    let configuration = configuration(
+        "include-huge",
+        &[("sshd_config", "Include huge.conf\n"), ("huge.conf", &huge)],
+    );
+    let root = tree("criteria-include-huge");
+    let passwd = root.join("passwd");
+    fs::write(&passwd, "").expect("a writable passwd");
+
+    // Act
+    let result = SshFiles::using(fake_sshd("include-huge"), &passwd, configuration).read();
+
+    // Assert
+    let failure = result.expect_err("a file past the bound is not read");
+    assert!(failure.to_string().contains("huge.conf"), "got: {failure}");
+    assert!(
+        failure.to_string().contains("larger than"),
+        "got: {failure}"
+    );
 }
