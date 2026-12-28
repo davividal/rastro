@@ -8,7 +8,8 @@ use rastro_collector::CollectionError;
 
 use super::authorized_keys;
 use super::sshd::Sshd;
-use crate::collectors::ssh_access::model::{AuthorizedKey, SshAccess, SshServer};
+use super::sshd_configuration::SshdConfiguration;
+use crate::collectors::ssh_access::model::{AccountAccess, AuthorizedKey, SshAccess, SshServer};
 
 /// Where the accounts and their home directories are listed.
 const ETC_PASSWD: &str = "/etc/passwd";
@@ -35,6 +36,7 @@ const USER_TOKEN: &str = "%u";
 pub struct SshFiles {
     sshd: Sshd,
     passwd: PathBuf,
+    configuration: SshdConfiguration,
 }
 
 impl SshFiles {
@@ -43,55 +45,51 @@ impl SshFiles {
         Sshd::detect().map(|sshd| Self {
             sshd,
             passwd: PathBuf::from(ETC_PASSWD),
+            configuration: SshdConfiguration::system(),
         })
     }
 
-    /// The same over an sshd and a passwd file the caller chose.
-    pub fn using(sshd: Sshd, passwd: impl Into<PathBuf>) -> Self {
+    /// The same over an sshd, a passwd file and a configuration the caller chose.
+    pub fn using(sshd: Sshd, passwd: impl Into<PathBuf>, configuration: SshdConfiguration) -> Self {
         Self {
             sshd,
             passwd: passwd.into(),
+            configuration,
         }
     }
 
     /// Asks sshd for its effective settings, then reads every account's key files.
     pub fn read(&self) -> Result<SshAccess, CollectionError> {
-        let server = self.sshd.read()?;
+        let server = self
+            .sshd
+            .read()?
+            .not_evaluating(self.configuration.unevaluated_match_criteria()?);
         let accounts = self.read_accounts(&server)?;
 
         SshAccess::new(server, accounts)
     }
 
-    /// The keys of every account that has any.
+    /// The keys and overrides of every account that has a key file.
     ///
     /// Separate from [`Self::read`] so the resolution of sshd's patterns is exercised from a
     /// fixture.
+    ///
+    /// **sshd is asked about every account, not only those with a key under the server's
+    /// pattern**, because a `Match` block can move an account's `AuthorizedKeysFile`: the usual
+    /// sftp-only setup keeps keys in `/etc/ssh/keys/%u`, where the server-wide pattern never
+    /// looks. Only accounts with a key file at all are reported; every system account would
+    /// otherwise appear with an empty list, drowning the handful that matter.
     pub fn read_accounts(
         &self,
         server: &SshServer,
-    ) -> Result<Vec<(String, Vec<AuthorizedKey>)>, CollectionError> {
-        let homes = self.read_homes()?;
+    ) -> Result<Vec<(String, AccountAccess)>, CollectionError> {
         let mut accounts = Vec::new();
 
-        for (account, home) in homes {
-            let mut keys = Vec::new();
-            let mut found = false;
-
-            for pattern in &server.authorized_keys_files {
-                let path = resolve(pattern, &account, &home);
-                if let Some(contents) = read_optional(&path)? {
-                    found = true;
-                    keys.extend(authorized_keys::parse(&contents).map_err(|error| {
-                        CollectionError::new(format!("in {}: {error}", path.display()))
-                    })?);
-                }
-            }
-
-            // Only accounts with a key file at all are reported. An account with none is not
-            // an account with no keys in a way worth a key list: every system account on the
-            // box would otherwise appear with an empty one, drowning the handful that matter.
-            if found {
-                accounts.push((account, keys));
+        for (account, home) in self.read_homes()? {
+            let settings = self.sshd.read_for(&account)?;
+            if let Some(keys) = read_keys(&settings.authorized_keys_files(), &account, &home)? {
+                let overrides = settings.overrides_of(&server.access);
+                accounts.push((account, AccountAccess { keys, overrides }));
             }
         }
 
@@ -129,6 +127,29 @@ impl SshFiles {
 
         Ok(homes)
     }
+}
+
+/// The keys in an account's key files, in sshd's search order, or `None` where it has no key
+/// file at all.
+fn read_keys(
+    patterns: &[String],
+    account: &str,
+    home: &Path,
+) -> Result<Option<Vec<AuthorizedKey>>, CollectionError> {
+    let mut keys = Vec::new();
+    let mut found = false;
+
+    for pattern in patterns {
+        let path = resolve(pattern, account, home);
+        if let Some(contents) = read_optional(&path)? {
+            found = true;
+            keys.extend(authorized_keys::parse(&contents).map_err(|error| {
+                CollectionError::new(format!("in {}: {error}", path.display()))
+            })?);
+        }
+    }
+
+    Ok(found.then_some(keys))
 }
 
 /// Expands one of sshd's `AuthorizedKeysFile` patterns.
