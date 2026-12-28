@@ -10,14 +10,24 @@ pub const AUTHORIZED_KEYS_FILE: &str = "authorized_keys_file";
 /// Every setting a `Match` block can change that bears on what an account may do, as one
 /// account gets them.
 ///
-/// Held whole although only the differences reach the document, because finding those needs
-/// both sides: what this account gets and what the server gives everyone.
+/// Held whole for an account although only its differences reach the document, because finding
+/// those needs both sides: what this account gets and what the server gives everyone.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AccessSettings(BTreeMap<String, SettingValue>);
 
 impl AccessSettings {
     pub fn new(settings: impl IntoIterator<Item = (String, SettingValue)>) -> Self {
         Self(settings.into_iter().collect())
+    }
+
+    /// One setting, by the name the document gives it.
+    pub fn get(&self, name: &str) -> Option<&SettingValue> {
+        self.0.get(name)
+    }
+
+    /// Every setting, by the name the document gives it, in that name's order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &SettingValue)> {
+        self.0.iter().map(|(name, value)| (name.as_str(), value))
     }
 
     /// The patterns sshd resolves this account's key files from, in the order it searches

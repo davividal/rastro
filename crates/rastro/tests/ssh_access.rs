@@ -62,6 +62,14 @@ fn server() -> SshServer {
     Sshd::parse(SSHD_DUMP).expect("this dump is well formed")
 }
 
+fn setting_of<'a>(server: &'a SshServer, name: &str) -> &'a str {
+    server
+        .access
+        .get(name)
+        .unwrap_or_else(|| panic!("no {name:?} setting"))
+        .as_str()
+}
+
 fn tree(name: &str) -> PathBuf {
     scratch_tree(&format!("ssh-access-{name}"), &[])
 }
@@ -121,10 +129,10 @@ fn sshd_reads_the_settings_that_decide_whether_a_key_matters() {
     let server = server();
 
     // Assert
-    assert_eq!(server.permit_root_login.as_str(), "without-password");
-    assert_eq!(server.password_authentication.as_str(), "no");
-    assert_eq!(server.public_key_authentication.as_str(), "yes");
-    assert_eq!(server.authorized_keys_command.as_str(), "none");
+    assert_eq!(setting_of(&server, "permit_root_login"), "without-password");
+    assert_eq!(setting_of(&server, "password_authentication"), "no");
+    assert_eq!(setting_of(&server, "public_key_authentication"), "yes");
+    assert_eq!(setting_of(&server, "authorized_keys_command"), "none");
 }
 
 #[test]
@@ -138,7 +146,10 @@ fn sshd_keeps_permit_root_login_as_a_word_rather_than_a_boolean() {
 
     // Assert: flattening this would erase the difference between root logging in with a key
     // and root not logging in at all.
-    assert_eq!(server.permit_root_login.as_str(), "prohibit-password");
+    assert_eq!(
+        setting_of(&server, "permit_root_login"),
+        "prohibit-password"
+    );
 }
 
 #[test]
@@ -148,7 +159,7 @@ fn sshd_reads_every_key_file_pattern_in_the_order_it_searches_them() {
 
     // Assert
     assert_eq!(
-        server.authorized_keys_files,
+        server.access.authorized_keys_files(),
         [".ssh/authorized_keys", ".ssh/authorized_keys2"]
     );
 }
@@ -157,7 +168,7 @@ fn sshd_reads_every_key_file_pattern_in_the_order_it_searches_them() {
 fn sshd_refuses_a_dump_missing_a_setting() {
     // Act: `sshd -T` prints all of them because it prints its own defaults, so a missing one
     // means the output is not what rastro believes.
-    let result = Sshd::parse("permitrootlogin no\n");
+    let result = Sshd::parse(&SSHD_DUMP.replace("passwordauthentication no\n", ""));
 
     // Assert
     let failure = result.expect_err("a missing setting must not be defaulted");
@@ -661,6 +672,48 @@ fn the_facet_holds_the_server_settings_beside_the_accounts() {
             "password_authentication"
         )),
         "no"
+    );
+}
+
+#[test]
+fn the_server_records_every_access_setting_an_account_override_is_found_against() {
+    // Arrange: `ForceCommand internal-sftp` set for everyone confines every account, and no
+    // account's overrides can say so, since they hold only what differs from the server.
+    let dump = SSHD_DUMP.replace("forcecommand none", "forcecommand internal-sftp");
+    let server = Sshd::parse(&dump).expect("this dump is well formed");
+
+    // Act
+    let observation = Observation::from(&server);
+
+    // Assert
+    assert_eq!(text(&field(&observation, "force_command")), "internal-sftp");
+    assert_eq!(
+        object_of(&observation)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect::<Vec<String>>(),
+        [
+            "allow_agent_forwarding",
+            "allow_stream_local_forwarding",
+            "allow_tcp_forwarding",
+            "authentication_methods",
+            "authorized_keys_command",
+            "authorized_keys_command_user",
+            "authorized_keys_files",
+            "chroot_directory",
+            "force_command",
+            "gateway_ports",
+            "kbd_interactive_authentication",
+            "match_criteria_not_evaluated",
+            "password_authentication",
+            "permit_listen",
+            "permit_open",
+            "permit_root_login",
+            "permit_tty",
+            "permit_tunnel",
+            "public_key_authentication",
+            "x11_forwarding",
+        ]
     );
 }
 

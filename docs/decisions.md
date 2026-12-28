@@ -6930,6 +6930,12 @@ stops applying shows in a diff as its overrides disappearing. Each of the 19 is 
 `sshd -T` on 7.9, 9.2 and 10.0, so all are required. `ChallengeResponseAuthentication` is left
 out because 9.2 stopped printing it.
 
+**The server records all 19, the baseline the differences are taken against**, found by review.
+With only the five authentication settings rendered, `ForceCommand internal-sftp` set for
+everyone confined every account and showed nowhere, and moving it from a `Match` block to the
+global configuration read the same as removing it. `AuthorizedKeysFile` is rendered as
+`authorized_keys_files`, the list of patterns it is.
+
 **An account name with a comma is refused**, because `-C` splits on commas and the answer would
 be about another account.
 

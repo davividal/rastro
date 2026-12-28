@@ -28,101 +28,38 @@ const CONNECTION: &str = "-C";
 /// What `-C` splits its fields on, so an account name holding one cannot be asked about.
 const FIELD_SEPARATOR: char = ',';
 
-const PERMIT_ROOT_LOGIN: &str = "permitrootlogin";
-const PASSWORD_AUTHENTICATION: &str = "passwordauthentication";
-const PUBLIC_KEY_AUTHENTICATION: &str = "pubkeyauthentication";
-const AUTHORIZED_KEYS_FILE: &str = "authorizedkeysfile";
-const AUTHORIZED_KEYS_COMMAND: &str = "authorizedkeyscommand";
-
-/// One setting compared across accounts: sshd's name for it, and the document's.
-struct AccessSetting {
-    sshd: &'static str,
-    document: &'static str,
-}
-
-/// The settings a `Match` block can change that decide what an account may do once in.
+/// The settings a `Match` block can change that decide what an account may do once in, by the
+/// names the document gives them. sshd's own name is the same without underscores, but for
+/// [`PUBLIC_KEY_AUTHENTICATION`].
 ///
 /// **Measured, not listed from the manual:** each one is printed by `sshd -T` on OpenSSH 7.9,
 /// 9.2 and 10.0, which is what lets [`Sshd::parse_access_settings`] require every one.
 /// `ChallengeResponseAuthentication` is the one left out, because 9.2 stopped printing it.
-const ACCESS_SETTINGS: [AccessSetting; 19] = [
-    AccessSetting {
-        sshd: "allowagentforwarding",
-        document: "allow_agent_forwarding",
-    },
-    AccessSetting {
-        sshd: "allowstreamlocalforwarding",
-        document: "allow_stream_local_forwarding",
-    },
-    AccessSetting {
-        sshd: "allowtcpforwarding",
-        document: "allow_tcp_forwarding",
-    },
-    AccessSetting {
-        sshd: "authenticationmethods",
-        document: "authentication_methods",
-    },
-    AccessSetting {
-        sshd: "authorizedkeyscommand",
-        document: "authorized_keys_command",
-    },
-    AccessSetting {
-        sshd: "authorizedkeyscommanduser",
-        document: "authorized_keys_command_user",
-    },
-    AccessSetting {
-        sshd: "authorizedkeysfile",
-        document: "authorized_keys_file",
-    },
-    AccessSetting {
-        sshd: "chrootdirectory",
-        document: "chroot_directory",
-    },
-    AccessSetting {
-        sshd: "forcecommand",
-        document: "force_command",
-    },
-    AccessSetting {
-        sshd: "gatewayports",
-        document: "gateway_ports",
-    },
-    AccessSetting {
-        sshd: "kbdinteractiveauthentication",
-        document: "kbd_interactive_authentication",
-    },
-    AccessSetting {
-        sshd: "passwordauthentication",
-        document: "password_authentication",
-    },
-    AccessSetting {
-        sshd: "permitlisten",
-        document: "permit_listen",
-    },
-    AccessSetting {
-        sshd: "permitopen",
-        document: "permit_open",
-    },
-    AccessSetting {
-        sshd: "permitrootlogin",
-        document: "permit_root_login",
-    },
-    AccessSetting {
-        sshd: "permittty",
-        document: "permit_tty",
-    },
-    AccessSetting {
-        sshd: "permittunnel",
-        document: "permit_tunnel",
-    },
-    AccessSetting {
-        sshd: "pubkeyauthentication",
-        document: "public_key_authentication",
-    },
-    AccessSetting {
-        sshd: "x11forwarding",
-        document: "x11_forwarding",
-    },
+const ACCESS_SETTINGS: [&str; 19] = [
+    "allow_agent_forwarding",
+    "allow_stream_local_forwarding",
+    "allow_tcp_forwarding",
+    "authentication_methods",
+    "authorized_keys_command",
+    "authorized_keys_command_user",
+    "authorized_keys_file",
+    "chroot_directory",
+    "force_command",
+    "gateway_ports",
+    "kbd_interactive_authentication",
+    "password_authentication",
+    "permit_listen",
+    "permit_open",
+    "permit_root_login",
+    "permit_tty",
+    "permit_tunnel",
+    "public_key_authentication",
+    "x11_forwarding",
 ];
+
+/// The one setting the document names in full where sshd abbreviates it to `pubkey`.
+const PUBLIC_KEY_AUTHENTICATION: &str = "public_key_authentication";
+const PUBLIC_KEY_AUTHENTICATION_IN_SSHD: &str = "pubkeyauthentication";
 
 /// The ssh server's effective configuration, as a source rastro can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,19 +110,8 @@ impl Sshd {
     /// believes. Defaulting `passwordauthentication` would be a claim about whether the box
     /// accepts passwords.
     pub fn parse(dump: &str) -> Result<SshServer, CollectionError> {
-        let settings = settings_of(dump);
-
         Ok(SshServer {
-            permit_root_login: setting(&settings, PERMIT_ROOT_LOGIN)?,
-            password_authentication: setting(&settings, PASSWORD_AUTHENTICATION)?,
-            public_key_authentication: setting(&settings, PUBLIC_KEY_AUTHENTICATION)?,
-            // Whitespace-separated, and the order is the order sshd searches them in.
-            authorized_keys_files: field(&settings, AUTHORIZED_KEYS_FILE)?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-            authorized_keys_command: setting(&settings, AUTHORIZED_KEYS_COMMAND)?,
-            access: access_settings(&settings)?,
+            access: Self::parse_access_settings(dump)?,
             match_criteria_not_evaluated: BTreeSet::new(),
         })
     }
@@ -206,23 +132,30 @@ fn settings_of(dump: &str) -> BTreeMap<&str, &str> {
 fn access_settings(settings: &BTreeMap<&str, &str>) -> Result<AccessSettings, CollectionError> {
     let values = ACCESS_SETTINGS
         .iter()
-        .map(|named| Ok((named.document.to_owned(), setting(settings, named.sshd)?)))
+        .map(|document| {
+            Ok((
+                (*document).to_owned(),
+                setting(settings, &sshd_name(document))?,
+            ))
+        })
         .collect::<Result<Vec<_>, CollectionError>>()?;
 
     Ok(AccessSettings::new(values))
 }
 
-fn field<'a>(
-    settings: &BTreeMap<&'a str, &'a str>,
-    name: &str,
-) -> Result<&'a str, CollectionError> {
-    settings.get(name).copied().ok_or_else(|| {
+fn setting(settings: &BTreeMap<&str, &str>, name: &str) -> Result<SettingValue, CollectionError> {
+    let value = settings.get(name).ok_or_else(|| {
         CollectionError::new(format!(
             "`{PROGRAM} {TEST_MODE}` reported no {name:?} setting"
         ))
-    })
+    })?;
+    SettingValue::new(*value, "sshd setting")
 }
 
-fn setting(settings: &BTreeMap<&str, &str>, name: &str) -> Result<SettingValue, CollectionError> {
-    SettingValue::new(field(settings, name)?, "sshd setting")
+/// The name `sshd -T` prints a setting under, from the one the document gives it.
+fn sshd_name(document: &str) -> String {
+    match document {
+        PUBLIC_KEY_AUTHENTICATION => PUBLIC_KEY_AUTHENTICATION_IN_SSHD.to_owned(),
+        _ => document.replace('_', ""),
+    }
 }
